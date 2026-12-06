@@ -4,7 +4,7 @@ A places column for [Yazi](https://github.com/sxyazi/yazi). It takes the place o
 and lists, in one fixed-width column:
 
 - **Back**: the parent folder (`h`) and the previously visited folder (`H`)
-- **Drives**: mounted disks with size and a usage bar (red from 80%)
+- **Drives**: mounted disks with size and a usage bar (red from 80%), shown as used / size on every row once all of them fit
 - **Devices**: removable media (mount / unmount) and an optional phone mount
 - **Places**: your favourite folders
 - **Trash**: item count and size
@@ -87,7 +87,7 @@ Any other key leaves the column as well. Rows can also be clicked with the mouse
 
 | Option      | Default                                                    | Description |
 | ----------- | ---------------------------------------------------------- | ----------- |
-| `width`     | `28`                                                       | Width of the column. |
+| `width`     | `28`                                                       | Width of the column. Drag the rail on its right to resize it for the session. |
 | `min_width` | `100`                                                      | Below this terminal width the column is hidden. |
 | `drives`    | auto-detected                                              | List of `{ path, label?, icon? }` (or plain paths) to show instead. Unmounted ones show `off`. |
 | `labels`    | `{}`                                                       | Labels by mount point for detected drives and devices, e.g. `{ ["/"] = "System" }`. |

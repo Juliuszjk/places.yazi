@@ -51,6 +51,7 @@ local M = {
 	_busy = false,
 	_again = false,
 	_stamp = 0,
+	_width = nil, -- column width set by dragging the left rail (nil = CFG.width)
 }
 
 -- Helpers ------------------------------------------------------------------
@@ -144,6 +145,15 @@ local function readable(bytes)
 	-- not %.1f: that follows the locale's decimal comma
 	local tenths = math.floor(bytes * 10 + 0.5)
 	return string.format("%d.%d%s", tenths // 10, tenths % 10, units[i])
+end
+
+-- "332.1 / 929.5G": used / size, the unit written once when both share it
+local function used_of(u)
+	local used, size = readable(u.used), readable(u.size)
+	if used:sub(-1) == size:sub(-1) then
+		used = used:sub(1, -2)
+	end
+	return used .. " / " .. size
 end
 
 local function fit(s, max)
@@ -523,7 +533,7 @@ local function bar(pct, sel, C)
 end
 
 -- Builds the screen lines of one entry.
-local function render_entry(e, w, C, here, sel)
+local function render_entry(e, w, C, here, sel, full)
 	if e.head then
 		return { ui.Line(e.head):style(ui.Style():fg(C.s):bold()) }
 	end
@@ -548,10 +558,13 @@ local function render_entry(e, w, C, here, sel)
 			lstyle = ui.Style():fg(C.dim)
 		end
 	elseif e.kind == "drive" then
-		right = e.usage and readable(e.usage.size) or (e.mounted and "" or "off")
+		right = e.usage and (full and used_of(e.usage) or readable(e.usage.size)) or (e.mounted and "" or "off")
 	elseif e.kind == "dev" or e.kind == "phone" then
 		-- ⏏ marks an ejectable device; the keys (e / m) are in the hint line while the column is focused
 		right = e.mounted and "⏏" or "off"
+		if e.usage and full then
+			right = used_of(e.usage) .. " ⏏"
+		end
 	elseif e.kind == "trash" and e.trash then
 		right = e.trash.size and string.format("%d · %s", e.trash.count, readable(e.trash.size))
 			or tostring(e.trash.count)
@@ -615,11 +628,22 @@ local function layout_rows(area)
 	local cwd = tostring(cx.active.current.cwd)
 	local w = area.w
 
+	-- "used / size" on every usage row, or on none, so the column stays even
+	local full = true
+	for _, e in ipairs(list) do
+		if e.usage then
+			local right = used_of(e.usage) .. (e.kind == "drive" and "" or " ⏏")
+			if 4 + ui.width(e.label) + 1 + ui.width(right) > w then
+				full = false
+			end
+		end
+	end
+
 	local blocks, total, heads = {}, 0, 0
 	for _, e in ipairs(list) do
 		local here = e.path ~= nil and e.path == cwd and e.kind ~= "up" and e.kind ~= "prev"
 		local sel = M._focus and e.id ~= nil and e.id == M._sel
-		local lines = render_entry(e, w, C, here, sel)
+		local lines = render_entry(e, w, C, here, sel, full)
 		blocks[#blocks + 1] = { lines = lines, id = e.kind ~= "none" and e.id or nil, head = e.head ~= nil }
 		total = total + #lines
 		heads = heads + (e.head and 1 or 0)
@@ -826,6 +850,9 @@ local function unmount(e)
 	local ok, err
 	if e.kind == "phone" then
 		ok, err = run_with(e.unmount_cmd, e.path)
+		if ok then
+			fs.remove("dir", Url(e.path)) -- the empty mount point, so it does not clutter its parent
+		end
 	else
 		-- udiskie-umount when installed (it also locks LUKS devices), plain udisks2 otherwise
 		local missing
@@ -1035,9 +1062,10 @@ function M:setup(opts)
 		if cur + pre == 0 then
 			cur, pre = 4, 3
 		end
+		local width = math.max(1, math.min(M._width or CFG.width, self._area.w - 20))
 		local outer = ui.Layout()
 			:direction(ui.Layout.HORIZONTAL)
-			:constraints({ ui.Constraint.Length(CFG.width), ui.Constraint.Fill(1) })
+			:constraints({ ui.Constraint.Length(width), ui.Constraint.Fill(1) })
 			:split(self._area)
 		local inner = ui.Layout()
 			:direction(ui.Layout.HORIZONTAL)
@@ -1062,6 +1090,32 @@ function M:setup(opts)
 				__index = Markers,
 			}),
 		}
+	end
+
+	-- Yazi's left rail sets the parent:current:preview ratio, but this layout has a fixed-width
+	-- column and splits the rest by current:preview, so the built-in drag moved the right rail.
+	-- Dragging it resizes the column instead and keeps current and preview at their widths in cells.
+	local drag = Rail.drag
+	function Rail:drag(event)
+		if self._id ~= "rail-left" or not M._visible then
+			return drag(self, event)
+		elseif event.type ~= "legacy" then
+			return
+		end
+		local c = self._chunks
+		-- same cap as Tab:layout, and at least 10 cells for the current pane
+		local upper = math.min(c[1].w + c[2].w - 10, c[1].w + c[2].w + c[3].w - 20)
+		if upper < 16 then
+			return
+		end
+		local width = math.min(math.max(16, event.x - c[1].x), upper)
+		if width ~= c[1].w then
+			M._width = width
+			-- r[1] only matters in Yazi's own layout on a narrow terminal; keep it in proportion there.
+			-- A hidden preview (width 0) stays hidden.
+			rt.mgr.ratio = { width, math.max(1, c[1].w + c[2].w - width), c[3].w }
+			ui.render()
+		end
 	end
 
 	Status:children_add(function()
