@@ -51,6 +51,7 @@ local M = {
 	_busy = false,
 	_again = false,
 	_stamp = 0,
+	_trash_dirty = false, -- set by delete / trash events, which can change sizes inside trashed folders
 	_width = nil, -- column width set by dragging the left rail (nil = CFG.width)
 }
 
@@ -229,6 +230,19 @@ local function track(body)
 	end
 end
 
+-- Closed tabs leave their history behind; drop every entry whose tab is gone.
+local function prune_hist()
+	local live = {}
+	for i = 1, #cx.tabs do
+		live[cx.tabs[i].id.value] = true
+	end
+	for id in pairs(M._hist) do
+		if not live[id] then
+			M._hist[id] = nil
+		end
+	end
+end
+
 local function prev_dir()
 	local h = M._hist[cx.active.id.value]
 	return h and h.cur > 1 and h.stack[h.cur - 1] or nil
@@ -387,12 +401,20 @@ local function collect()
 		local dir = CFG.trash .. "/files"
 		local files = fs.read_dir(Url(dir), {})
 		if files then
-			local tsize = nil
-			local out = Command("du"):arg({ "-sb", "--", dir }):output()
-			if out and out.status and out.status.success then
-				tsize = tonumber(out.stdout:match("^(%d+)"))
+			-- du walks the whole trash, so it runs only when the files/ dir changed since the last count
+			-- or Yazi deleted or trashed something (maybe inside a trashed folder, which files/ doesn't show)
+			local cha = fs.cha(Url(dir))
+			local key = string.format("%s:%d", cha and cha.mtime or "", #files)
+			local old = M._data.trash
+			local tsize = not M._trash_dirty and old and old.key == key and old.size or nil
+			M._trash_dirty = false
+			if not tsize then
+				local out = Command("du"):arg({ "-sb", "--", dir }):output()
+				if out and out.status and out.status.success then
+					tsize = tonumber(out.stdout:match("^(%d+)"))
+				end
 			end
-			data.trash = { count = #files, size = tsize }
+			data.trash = { count = #files, size = tsize, key = key }
 		end
 	end
 
@@ -1118,6 +1140,16 @@ function M:setup(opts)
 		end
 	end
 
+	-- While the column has focus the current pane's hovered row is only underlined, so the
+	-- reversed bar marks where the keys go.
+	local style = Entity.style
+	function Entity:style()
+		if M._focus and M._visible and self._file.is_hovered and self._file.in_current then
+			return (self._file:style() or ui.Style()):underline()
+		end
+		return style(self)
+	end
+
 	Status:children_add(function()
 		if not M._focus then
 			return ""
@@ -1139,14 +1171,20 @@ function M:setup(opts)
 		end
 		return body
 	end)
+	-- closing a tab switches the active one, so "tab" also fires after every close
+	ps.sub("tab", prune_hist)
 	ps.sub("cd", function()
 		if ya.time() - M._stamp > THROTTLE then
 			refresh()
 		end
 	end)
 	ps.sub("mount", refresh)
-	ps.sub("trash", refresh)
-	ps.sub("delete", refresh)
+	local function trash_changed()
+		M._trash_dirty = true
+		refresh()
+	end
+	ps.sub("trash", trash_changed)
+	ps.sub("delete", trash_changed)
 
 	refresh()
 end
